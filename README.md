@@ -1,6 +1,25 @@
 # Solar_biomasa_Arduino_TFTLCD
 Con este código Arduino centraliza el control híbrido biomasa/solar con depósito de acumulación
 
+## Versión 2.2 (diciembre de 2026)
+
+**Aviso:** esta versión todavía no se ha compilado ni probado en la instalación real.
+
+- Antibloqueo: una vez a la semana se activan 10 segundos la válvula de fuego (tres vías) y la de enfriado (desvío a calefacción), cada una solo si en ese momento está desactivada.
+- Cálculo de kWh corregido (0,29 kWh por grado con depósito de 250 litros; la 1.9 sumaba 23 veces de más). Al arrancar por primera vez sobre la 1.9, el valor guardado se corrige una sola vez.
+- EEPROM: ya no hace falta la librería EEPROMEx. Los datos pasan a celdas nuevas (100-131), solo se escribe lo que cambia y la zona antigua queda intacta como copia.
+- Reloj: se cuenta también el tiempo despierto y el tiempo con la alarma sonando.
+- Pantalla: sin parpadeo, textos en blanco, contadores en cian, BIOMASA en verde claro y ENFRIA en rojo claro.
+- Tres vías: los 10 minutos de espera cuentan siempre desde que para el motor.
+- Umbral de biomasa protegido frente a sondas a 0 ºC o menos.
+- Corregido el contador de activaciones de la válvula de enfriado, que en la 1.9 no contaba.
+
+Librerías necesarias: TFTLCD, TouchScreen y Adafruit_GFX.
+
+Créditos: autor, David Losada. A partir de la versión 2.2, mejoras programadas con la ayuda de Claude Fable 5.2 (Anthropic).
+
+## Historial de versiones anteriores
+
 * ARCHIVO: Control sistema térmico mixto biomasa-solar
  *   AUTOR: David Losada
  *   FECHA: 8/08/2016

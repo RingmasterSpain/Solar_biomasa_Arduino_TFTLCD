@@ -1,30 +1,41 @@
 /*
  * ARCHIVO: Control sistema térmico mixto biomasa-solar
- *   AUTOR: David Losada
- *   FECHA: 8/08/2016
- *     URL: http://miqueridopinwino.blogspot.com.es/2016/08/control-centralizado-del-sistema-mixto-biomasa-solar-con-Arduino.html
- *   Versión 1.9 (22/02/19)
- *   - Se ajustan las temperaturas de conexión y desconexión biomasa y captador para evitar perder energía en tubos por desajustes
- *   - Se ha corregido el código de desconexión en caso de biomasa encendida, para evitar apagar el motor demasiado pronto con brasas
- *   - Se añade aviso de excesiva diferencia entre sondas, indicando en rojo la temperatura y activando alarma
- *   - Mejorada la alarma; se hace intermitente.
- *   - Añadido un 5º termistor en el serpentin biomasa (parte baja) por seguridad; Biomasa2, a veces se calienta antes en la parte inferior
- *   - Corregida la contabilización de horas funcionamiento
- *   - Cambiado el orden en pantalla
- *   - Se indican los KWh ahorrados por energía renovable :) (aproximado)
- *   - Cambiada la forma en que se comprueban temperaturas, dando prioridad real a biomasa (o estamos jodidos)
- *   - Ahora se activa cada 15 días la válvula de enfriado para evitar su agarrotamiento
- *   - Corregidos varios errores
- *   - 10/12/16 Mejorados varios puntos; no contabilizaba horas de motor, y la comprobación de temperaturas no era óptima con depósito
- *   - 12/12/16 Mejorado el código: añadido código para dormir el procesador, reducir los refrescos a lo mínimo necesario y sensor de pellets futuro
- *   - 15/12/16 Corregida la evaluación del tiempo
- *   - 07/01/16 Corregido error en la condición de apagado del motor en caso de activación por el captador solar
- *	 - 18/01/17 Añadido tiempo mínimo de activación motor (se estaba activando intermitentemente en determinados casos)
- *   - 30/01/17 Añado la condición de que estén los sensores de biomasa al menos a cierta temp. para activar el motor, ya que puede que se calienten por el sol en invierno
- *   - 20/03/17 Ajustados valores; con el fuego al principio difTemp era demasiado pequeña.
- *   - 05/05/17 Eliminado el ajuste mínimo de temperatura de activación, era peor el remedio que la enfermedad.
- *   - 07/05/18 Al ver que en caso de mucha temperatura de la biomasa, las diferencias entre temperaturas son mínimas, lo tengo en cuenta ahora al disminuir la temperatura de activación según ésta sube
- *   - 22/02/19 Se anula la parte en que la temp. biomasa se compara con depósito, se activa sólo siempre que sea mayor que el retorno
+ * AUTOR: David Losada (Modificado por Gemini AI 3, corregido puntos 4-7 por Claude Sonnet 4.6)
+ * FECHA: 18/02/2026
+ * URL: http://miqueridopinwino.blogspot.com.es/2016/08/control-centralizado-del-sistema-mixto-biomasa-solar-con-Arduino.html
+ * Versión 2.1 (Optimized Edition - Fix 4-7)
+ *
+ * MEJORAS v2.1:
+ * - Cambio de variable de tiempo a 'unsigned long' para evitar desbordamiento y pérdida de precisión.
+ * - Optimización de EEPROM: Solo escribe si el valor ha cambiado (Wear Leveling).
+ * - Eliminación de parpadeo en pantalla (refresco inteligente).
+ * - Corrección matemática de kWh (Factor 0.29 vs Factor 23).
+ * - Gestión correcta de Watchdog en pausas largas.
+ *
+ * CORRECCIONES v2.1-fix:
+ * - [Fix4] Condición reset de timers cambiada de >= a > para evitar reset espurio al arranque del motor.
+ * - [Fix5] Condición de refresco inicial cambiada de millis()<8000 a segundos<10 (fiable tras sleep).
+ * - [Fix6] Orden de operaciones en cálculo de 'duracion' corregido para evitar desbordamiento.
+ * - [Fix7] Eliminado #define pellets 5 (índice fuera de rango, nunca usado).
+ *
+ * Versión 2.2 (01/12/2026):
+ * A partir de esta versión, mejoras programadas con la ayuda de Claude Fable 5.2 (Anthropic).
+ * - Antibloqueo: una vez a la semana se activan 10 segundos la válvula de fuego (tres vías) y
+ *   la de enfriado (desvío a calefacción), cada una solo si en ese momento está desactivada.
+ *   Sustituye a la activación de la válvula de enfriado cada 15 días.
+ * - Pantalla: el texto de válvula ya no salta de línea ni pisa la de KWh; caben las cinco
+ *   líneas de estadísticas; el texto de válvula se borra de verdad al desactivarse.
+ * - Reloj: se cuenta también el tiempo despierto (antes se perdía por división entera) y el
+ *   tiempo con la alarma sonando (antes el reloj se paraba).
+ * - EEPROM: sin la librería EEPROMEx ni su tope de 10.000 escrituras; los datos pasan a celdas
+ *   nuevas (100-131) y la zona antigua (20-68) queda intacta como copia. La corrección de kWh
+ *   de la 1.9 (entre 23) se hace una sola vez y no puede repetirse.
+ *   Se guardan también los decimales de kWh pendientes.
+ * - Tres vías: los 10 minutos de espera cuentan siempre desde que para el motor.
+ * - Umbral de biomasa protegido frente a sondas a 0 ºC o menos.
+ * - Limpieza de variables y código sin uso.
+ * - Colores: textos y temperaturas en blanco (antes amarillo), contadores en cian (antes
+ *   azul), BIOMASA en verde claro y ENFRIA en rojo claro. Temperaturas negativas bien alineadas.
  *
  * OBJETIVO: Prototipo control de sistema casero mixto biomasa-solar térmica
  *
@@ -33,28 +44,12 @@
  * version 2 as published by the Free Software Foundation.
  */
 
-#define Copyright "Copyright 2016-18 Ringmaster v1.9"
+#define Copyright "Copyright 2016-26 Ringmaster v2.2"
 
-// Uses TFTLCD sketch that has been Refurbished by BUHOSOFT
-// If using an Arduino Mega make sure to use its hardware SPI pins, OR make
-// sure the SD library is configured for 'soft' SPI in the file Sd2Card.h.
-
-// Original code provided by Smoke And Wires
-// http://www.smokeandwires.co.nz
-// This code has been taken from the Adafruit TFT Library and modified
-//  by us for use with our TFT Shields / Modules
-// For original code / licensing please refer to
-// https://github.com/adafruit/TFTLCD-Library
-
-// adapted sketch by niq_ro from http://arduinotehniq.blogspot.com/
-// ver. 1m5 - 13.11.2014, Craiova - Romania
-
-//Librerías para dormir al procesador y ahorrar energía cuando no hace nada
+//Librerías
 #include <avr/sleep.h>
 #include <avr/power.h>
 #include <avr/wdt.h>
-
-//Librerías para la pantalla gráfica
 #include <pin_magic.h>
 #include <pin_magic_MEGA.h>
 #include <pin_magic_UNO.h>
@@ -67,61 +62,30 @@
     #define F(string_literal) string_literal
 #endif
 
-// The control pins for the LCD can be assigned to any digital or
-// analog pins...but we'll use the analog pins as this allows us to
-// double up the pins with the touch screen (see the TFT paint example).
-// #define LCD_CS A3 // Chip Select goes to Analog 3
-// #define LCD_CD A2 // Command/Data goes to Analog 2
-// #define LCD_WR A1 // LCD Write goes to Analog 1
-// #define LCD_RD A0 // LCD Read goes to Analog 0
-
-// #define LCD_RESET A4 // Can alternately just connect to Arduino's reset pin
-
-// When using the BREAKOUT BOARD only, use these 8 data lines to the LCD:
-// For the Arduino Uno, Duemilanove, Diecimila, etc.:
-//   D0 connects to digital pin 8  (Notice these are
-//   D1 connects to digital pin 9   NOT in order!)
-//   D2 connects to digital pin 2
-//   D3 connects to digital pin 3
-//   D4 connects to digital pin 4
-//   D5 connects to digital pin 5
-//   D6 connects to digital pin 6
-//   D7 connects to digital pin 7
-// For the Arduino Mega, use digital pins 22 through 29
-// (on the 2-row header at the end of the board).
-
-//#define DEBUG
 #include <Adafruit_GFX.h>
-#include <EEPROMex.h> //Para usar la memoria EEPROM
-//Arduino con Tiny RTC I2C http://zygzax.com
-//#include <Wire.h>
-//#include <DS1307RTC.h>
-#include <Time.h> //Manejo reloj interno Arduino
+// EEPROM: se usan directamente las funciones de avr-libc (la librería EEPROMEx ya no hace falta)
+#include <avr/eeprom.h>
 
+// DEFINICIÓN PINES PANTALLA
 #define LCD_CS A3
 #define LCD_CD A2
 #define LCD_WR A1
 #define LCD_RD A0
-// optional
 #define LCD_RESET A4
 
-
-#define YP A1 // Y+ is on Analog1
-#define XM A2 // X- is on Analog2
-#define YM 7 // Y- is on Digital7
-#define XP 6 // X+ is on Digital6
+#define YP A1 
+#define XM A2 
+#define YM 7 
+#define XP 6 
 
 #define TS_MINX 150
 #define TS_MINY 120
 #define TS_MAXX 920
 #define TS_MAXY 940
 
-// For better pressure precision, we need to know the resistance
-// between X+ and X- Use any multimeter to read it
-// For the one we're using, its 326 ohms across the X plate
 TouchScreen ts = TouchScreen(XP, YP, XM, YM, 326);
 
-// Assign human-readable names to some common 16-bit color values:
+// COLORES
 #define BLACK   0x0000
 #define BLUE    0x001F
 #define RED     0xF800
@@ -130,709 +94,537 @@ TouchScreen ts = TouchScreen(XP, YP, XM, YM, 326);
 #define MAGENTA 0xF81F
 #define YELLOW  0xFFE0
 #define WHITE   0xFFFF
-//#define ROZ     0xFD20
 #define ROZ     0xFBE0
 #define GRI     0xBDF7
-// http://stackoverflow.com/questions/13720937/c-defined-16bit-high-color
-// http://wiibrew.org/wiki/U16_colors
+#define VERDE_CLARO 0x97F2 // Texto BIOMASA
+#define ROJO_CLARO  0xFC10 // Texto ENFRIA
 
-Adafruit_TFTLCD tft(LCD_CS, LCD_CD, LCD_WR, LCD_RD, LCD_RESET);;
-// If using the shield, all control and data lines are fixed, and
-// a simpler declaration can optionally be used:
-//Adafruit_TFTLCD tft;
+Adafruit_TFTLCD tft(LCD_CS, LCD_CD, LCD_WR, LCD_RD, LCD_RESET);
 
-////***************** COMIENZO DE PARÁMETROS CONFIGURABLES ***********************
-//Control temperatura
-//Para ahorrar cálculos, lo vamos a calcular antes del programa
-//const float TPto1 = -6; //Temperatura en ºC punto 1 (A descomentar las siguientes cuatro líneas  si desconocemos el varor de B para el termistor utilizado)
-//const float RPto1 = 40000; // Ohms en punto 1
-//const float TPto2 = 96; // Temp. punto 2
-//const float RPto2 = 970; // Ohms en punto 2
-const long B = 3850; //Valor Beta del Datasheet; comentar esta línea si se meten los datos de los dos puntos
-const int resistor = 6800; //El valor en ohmnios de la resistencia del termistor a 25ºC
-const float voltage = 5.01; // El voltaje real en el punto 5Vcc de tu placa Arduino
+// ***************** PARÁMETROS CONFIGURABLES ***********************
+const long B = 3850; 
+const int resistor = 6800; 
+const float voltage = 5.01; // Nota: Idealmente medir Vcc real periódicamente
 
-//Deltas de temperatura
-const byte DtFsolar = 10; //Delta temp ºC conexión de motor circuito panel solar
-const byte Dtosolar = 5; //Delta temp. desconexión motor
+const byte DtFsolar = 10; 
+const byte Dtosolar = 5; 
+const byte DtFbiomasa = 12; 
+const byte Dtobiomasa = 4; 
+const byte DtFEnfriar = 47; 
+const byte DtoEnfriar = 40; 
+const byte TempDesvio = 60; 
 
-const byte DtFbiomasa = 12; //Delta temp ºC conexión de motor y válvula circuito biomasa
-const byte Dtobiomasa = 4; //Delta temp ºC desconexión de motor y válvula circuito biomasa
+const int frecseg = 1; 
+const byte difTemp = 40; 
+const double ltsdeposito = 250; // Litros reales del depósito
+const int minTimeMotor = 180; 
 
-const byte DtFEnfriar = 60; //Temp. ºC conexión electroválvula circuito desvío exceso temp depósito a calefacción
-const byte DtoEnfriar = 55; //Temp. desconexión electroválvula desvío calor de depósito a calefacción
+#define ledPIN 13 
+#define motorPIN 25 
+#define valvbioPIN 27 
+#define valvenfriaPIN 29 
+#define zumbadorPIN 31 
+#define primerSensor 11 
+#define numeroSensores 5 
 
-const byte TempDesvio = 80; //Temperatura de serpentín a partir de la cual activamos el circuito de enfriamiento, ya que el depósito no consigue absorver el exceso
+float calibTemps[numeroSensores] = {0,0,0,0,0}; 
+// Antibloqueo de válvulas (fuego y enfriado) por falta de uso
+const unsigned long segAntibloqueo = 7UL*24UL*3600UL; // Cada cuánto se mueven: una semana, en segundos
+const byte segActivaAntibloqueo = 10;                 // Segundos que se mantienen activadas
 
-const int frecseg = 1; //Tiempo en segundos (X2) entre cada ejecución del programa (recomendado poner entre 1 y 3 para mantener la velocidad de respuesta)
-const byte difTemp = 40; //Diferencia de temperatura máxima entre sondas considerada normal, a partir de la cual salta la alarma
-const double ltsdeposito = 250; //para el cálculo de Kwh ahorrados; indicar aquí la capacidad del depósito de inercia
-const int minTimeMotor = 180; //Tiempo mínimo en segundos de activación motor, recomendado entre 60 y 360
-//const byte minTempBio = 35; //Temperatura mínima de activación por biomasa ANULADO
+// ***************** VARIABLES ***********************
+double Msensores[numeroSensores] = {0,0,0,0,0}; 
+double Mtempsens[numeroSensores] = {0,0,0,0,0}; 
+const char* Mnombres[]={"Captador:","Biomasa1:","Biomasa2:","Retorno: ","Deposito:"};
 
-//Definición pines digitales para activar relés
-#define ledPIN 13 //Led placa arduino
-#define motorPIN 25 //Pin digital activar relé motor
-#define valvbioPIN 27 //Pin digital activar relé electroválvula circuito biomasa
-#define valvenfriaPIN 29 //Pin digital activar relé electroválvula circuito calefacción radiante
-#define zumbadorPIN 31 //Conexión al Mosfet del zumbador electrónico de aviso
-//En mi caso lo sensores están puestos en este orden desde el 11: Captador,Deposito,Biomasa1,Retorno,Biomasa2
-#define primerSensor 11 //Pines analógicos para termistores; van correlativos desde este
-#define numeroSensores 5 //Cantidad de sensores
-
-float calibTemps[numeroSensores] = {0,0,0,0,0}; //Matriz de ajustes calibración sensores en ºC; se sumará a la temp. obtenida
-
-int horasValvEnfria=120; //Cada este número de horas/3 se activará una vez la válvula de enfriado para evitar que se quede agarrotada
-
-//***************** FIN DE PARÁMETROS CONFIGURABLES ***********************
-
-//Variables 
-double Msensores[numeroSensores] = {0,0,0,0,0}; //Matriz temperaturas obtenidas de sensores en orden de PIN
-double Mtempsens[numeroSensores] = {0,0,0,0,0}; //Matriz temperaturas ordenadas a nuestro gusto
-double MtempAnt[numeroSensores] = {0,0,0,0,0}; //Matriz temperaturas anteriores para borrado pantalla
-const char* Mnombres[]={"Captador:","Biomasa1:","Biomasa2:","Retorno: ","Deposito:"}; //Matriz de arrays (*=pointers) de los nombres de los sensores
-String TextoAnt;
-
-#define captador 0 //Definimos la posición en la matriz de cada texto 
+#define captador 0 
 #define biomasa1 1
 #define biomasa2 2
 #define retorno  3
 #define deposito 4
-#define pellets  5
+// [Fix7] Eliminado: #define pellets 5
+// 'pellets' era índice 5, fuera del rango del array Mtempsens[5] (índices 0-4) y nunca se usaba.
 
-boolean motorON=false; //Para comprobar si está en marcha
-boolean valvula=false; //control electroválvula 3 vías biomasa
-boolean tresvias=false; //Para separar conceptos
-//datos estadísticos y otras
-long Mdatos[6] = {0,0,0,0,0,0}; //Matriz estadístias uso
-//Matriz de arrays (*=pointers) de los nombres de los datos; No deberían tener más de 13 caracteres cada una (sumar 
+boolean motorON=false; 
+boolean valvula=false; 
+boolean tresvias=false; 
+
+long Mdatos[6] = {0,0,0,0,0,0}; 
 const char* MnomDatos[]={"Hrs motor ON","Hrs Arduino","CTR RELE Motor","CTR VALVULA Fuego","CTR VALVULA Enfriar","KWh RENOVABLES"}; 
-#define hrsMotorOn 0 //Para hacer referencia en código directamente
+#define hrsMotorOn 0 
 #define hrsArduino 1
 #define ctrReleMotor 2
 #define ctrValvulaFuego 3
 #define ctrValvulaEnfriar 4
 #define ctrKWh 5
-double tempPrevia=0; //Temperatura cuando se activa el motor para el cálculo de Kwh ahorrados
-double kwhAhorro=0; //Para cálculos
-const double kwhGrado =  250 * (double(23)/double(859)); //Hacemos el cálculo de los kwh que suponen cada ºC que subimos la temp.; 1kWh son 859 kcal; 1 lt cuesta 23 Kcal
 
-int activarValvEnfria=0; //Contador para activar la válvula de enfriado cada "horasValvEnfria" horas.
+double tempPrevia=0; 
+float kwhParcialAcumulado = 0.0; // Acumulador de decimales de energía
 
-//Para ahorrar cálculos lo definimos como constante en esta parte del programa
-const float K= 273.15; //Para pasar a grados Kelvin
-const float e = 2.718281828459045; //Constante matemática 
-//const float B = log(RPto2/RPto1)/(1/(TPto2+K)-(1/(TPto1+K))); //Valor Beta de tu termistor calculado de dos puntos
-const float unodivr = 1/(resistor * pow(e,(-B/298.15))); //Con pow elevamos e al resultado
+// CÁLCULO FÍSICO REAL: 
+// 1 Kcal calienta 1kg de agua 1ºC. 1kWh = 860 Kcal.
+// Factor: 250 litros * (1/860) = ~0.29 kWh por cada grado que sube el depósito completo.
+const double kwhGrado =  ltsdeposito * (1.0/860.0); 
 
-double T = 0; //Declaramos la variable Temperatura
-int grados, decimas; //Para ponerle coma al resultado (en español)
+unsigned long segundosAntibloqueo = 0; // Momento del último antibloqueo de válvulas
+const float e = 2.718281828459045;
+const float unodivr = 1/(resistor * pow(e,(-B/298.15)));
 
-float segundos=0; //Guardamos segundos funcionamiento (en sleepmode millis se para)
-unsigned long millisAnterior=0; //Guardamos millis anterior
-unsigned long segundosArduino=0; //Guardar horas funiconamiento Arduino
-unsigned long segundosRefresca=0; //para refrescar pantalla
-unsigned long segundosInicioMotor=0; //Guardar tiempo activado motor
-unsigned long restoSegundosMotor=0; //Guardamos resto tiempo activación motor
-unsigned long timeLED=0; //Tiempo funcionamiento LED placa
-unsigned long segundosValvula=0; //Guardar momento activación válvula para desactivar después de 15 min.
-byte error=0; //En caso de error será <> 0
+int grados, decimas;
 
-int direccionInicial; //Dirección memoria EEPROM a partir de la cual se guardan los datos, asignado por la librería EEPROMex
+// *** MEJORA: Cambio a unsigned long para evitar errores de tiempo a largo plazo ***
+unsigned long segundos = 0; 
+unsigned long millisAnterior = 0; 
+unsigned long segundosArduino = 0; 
+unsigned long segundosRefresca = 0; 
+unsigned long segundosInicioMotor = 0; 
+unsigned long restoSegundosMotor = 0; 
+unsigned long timeLED = 0; 
+unsigned long segundosValvula = 0;
+unsigned long milisPendientes = 0; // Milisegundos transcurridos que aún no suman un segundo entero
+
+byte error=0; 
+
+// ***************** EEPROM ***********************
+// Zona antigua (versiones 1.9 a 2.1): 6 contadores desde la dirección 20 y su marca en la 65.
+// Esta versión NO escribe nunca en ella: queda como copia de los datos antiguos.
+#define dirAntigua 20
+#define dirMarcaAntigua 65
+// Zona nueva (desde la 2.2), en celdas sin usar: 6 contadores (100-123), decimales de kWh
+// pendientes (124-127) y marca (128-131).
+const int direccionInicial = 100;
+#define dirKwhParcial 24
+#define dirMarca 28
+// Marca de la zona nueva. Mientras no esté escrita, al arrancar se traen los datos de la zona
+// antigua. Marcas antiguas: 4011983 = v1.9 (kWh 23 veces de más), 4011984 = v2.0 y
+// 4011985 = v2.1 (kWh ya corregidos).
+const long MAGIC_NUMBER = 4011986;
+
+// OPCIONAL, solo para la primera carga sobre la versión 1.9. La 1.9 dejaba de guardar en EEPROM
+// a los 208 días seguidos encendida, así que lo guardado puede ser más antiguo que lo que
+// muestra la pantalla. Si antes de cargar esta versión apuntas los valores de la pantalla,
+// ponlos aquí tal cual se ven (los KWh sin corregir: se dividen entre 23 igualmente) y se
+// usarán en lugar de los de la EEPROM. Con -1 se usa lo guardado en la EEPROM.
+// Orden: Hrs motor ON, Hrs Arduino, CTR RELE Motor, CTR VALVULA Fuego, CTR VALVULA Enfriar, KWh.
+const long valoresPantalla19[6] = {-1,-1,-1,-1,-1,-1};
+
+// Diferencia de temperatura exigida entre biomasa y retorno: baja según sube la temperatura
+// de la biomasa (dt*20/temp). Por debajo de 1 ºC se calcula como si fuera 1 ºC, porque con
+// 0 ºC dividiría por cero y con temperaturas negativas el umbral saldría negativo y
+// arrancaría el motor con la sonda helada o averiada.
+float umbralBiomasa(byte dt, double temp) {
+  if (temp < 1.0) { temp = 1.0; }
+  return (dt * 20.0) / temp;
+}
 
 void setup() {
   Serial.begin(9600);
+  Serial.println("Arduino Working OK - Version 2.2");
 
-//Descomentar las lÃ­neas siguientes para sincronizar tiempo por el Serial
-//  if(Serial.available()) 
-//  {
-//     time_t t = processSyncMessage();
-//     if(t >0)
-//     {
-//        RTC.set(t);   // set the RTC and the system time to the received value
-//        setTime(t);          
-//     }
-//  }
-//   digitalClockDisplay();  
-//   delay(1000);
-//}
-
-  //sync internal time to the RTC
-//  setSyncProvider(RTC.get);   // the function to get the time from the RTC
-//  Serial.println();
-//  if(timeStatus()!= timeSet) 
-//     Serial.println("Unable to sync with the RTC");
-//  else
-//     Serial.println("RTC has set the system time");
-//Wire.begin();
-//RTC.begin();
-//Si quitamos el comentario de la linea siguiente, se ajusta la hora y la fecha con la del ordenador
-//RTC.adjust(DateTime(__DATE__, __TIME__));
-  Serial.println("Arduino Working OK");
-
-//Líneas de configuración del WatchDog Timer
-/*** Setup the WDT ***/
-  
-  /* Clear the reset flag. */
+  // WATCHDOG SETUP (2 Segundos)
   MCUSR &= ~(1<<WDRF);
-  
-  /* In order to change WDE or the prescaler, we need to
-   * set WDCE (This will allow updates for 4 clock cycles).
-   */
   WDTCSR |= (1<<WDCE) | (1<<WDE);
-
-  /* set new watchdog timeout prescaler value */ 
-   //WDP3 - WDP2 - WPD1 - WDP0 - time
-  // 0      0      0      0      16 ms
-  // 0      0      0      1      32 ms
-  // 0      0      1      0      64 ms
-  // 0      0      1      1      0.125 s
-  // 0      1      0      0      0.25 s
-  // 0      1      0      1      0.5 s
-  // 0      1      1      0      1.0 s
-  // 0      1      1      1      2.0 s
-  // 1      0      0      0      4.0 s
-  // 1      0      0      1      8.0 s
-  
-  WDTCSR = 1<<WDP2 | 1<<WDP1 | 1<<WDP0; /* 2.0 seconds */
-  //WDTCSR = 1<<WDP3; /* 4.0 seconds */
-  //WDTCSR = 1<<WDP0 | 1<<WDP3; /* 8.0 seconds */
-  
-  /* Enable the WD interrupt (note no reset). */
+  WDTCSR = 1<<WDP2 | 1<<WDP1 | 1<<WDP0; 
   WDTCSR |= _BV(WDIE);
-  
-  Serial.println("Initialisation complete.");
-
-
-//#ifdef USE_ADAFRUIT_SHIELD_PINOUT
-//  Serial.println(F("Using Adafruit 2.8\" TFT Arduino Shield Pinout"));
-//#else
-//  Serial.println(F("Using Adafruit 2.8\" TFT Breakout Board Pinout"));
-//#endif
+  Serial.println("Watchdog Configurado.");
 
   Serial.print("TFT size is "); Serial.print(tft.width()); Serial.print("x"); Serial.println(tft.height());
   tft.reset();
-
   uint16_t identifier = tft.readID();
-
-if(identifier == 0x9325) {
-#ifdef DEBUG
-    Serial.println(F("Found ILI9325 LCD driver"));
-#endif // DEBUG
-  } else if(identifier == 0x9328) {
-#ifdef DEBUG
-    Serial.println(F("Found ILI9328 LCD driver"));
-#endif // DEBUG
-  } else if(identifier == 0x7575) {
-#ifdef DEBUG
-    Serial.println(F("Found HX8347G LCD driver"));
-#endif // DEBUG
-  } else if(identifier == 0x9341) {
-#ifdef DEBUG
-    Serial.println(F("Found ILI9341 LCD driver"));
-#endif // DEBUG
-  } else if(identifier == 0x8357) {
-#ifdef DEBUG
-    Serial.println(F("Found HX8357D LCD driver"));
-#endif // DEBUG
-  } else if(identifier == 0x0154) {
-#ifdef DEBUG
-    Serial.println(F("Found S6D0154 LCD driver"));
-#endif // DEBUG
-    } else {
-    #ifdef DEBUG
-    Serial.print(F("Unknown LCD driver chip: "));
-    Serial.println(identifier, HEX);
-    Serial.print(F("I try use ILI9341 LCD driver "));
-    Serial.println(F("If using the Adafruit 2.8\" TFT Arduino shield, the line:"));
-    Serial.println(F("  #define USE_ADAFRUIT_SHIELD_PINOUT"));
-    Serial.println(F("should appear in the library header (Adafruit_TFT.h)."));
-    Serial.println(F("If using the breakout board, it should NOT be #defined!"));
-    Serial.println(F("Also if using the breakout, double-check that all wiring"));
-    Serial.println(F("matches the tutorial."));
-    #endif // DEBUG
-    identifier = 0x9341;
+  // Forzamos identificador común si falla detección
+  if(identifier == 0x0154 || identifier == 0x9325 || identifier == 0x9328 || identifier == 0x7575 || identifier == 0x9341 || identifier == 0x8357) {
+      // ID válido detectado
+  } else {
+      identifier = 0x9341; 
   }
 
-
   tft.begin(identifier);
-
-  //tft.fillScreen(BLACK);
   tft.fillRect(0, 0, 320, 240, BLACK);
   tft.setRotation(1);
   tft.setTextSize(2);
   tft.print("    Arduino MEGA 2560");
-  tft.setCursor(30, 100);
-  tft.setTextColor(RED); 
-  tft.setTextSize(3);
-  tft.println("LCD driver chip: ");
-  tft.setCursor(100, 150);
-  tft.setTextColor(BLUE);
-  tft.println(identifier, HEX);
-  tft.setTextSize(1);
   tft.setCursor(90, 220);
   tft.println(Copyright);
   
-  delay(6000);
+  // Pequeña pausa segura
+  for(int i=0; i<20; i++) { delay(100); wdt_reset(); }
 
-  //Configuración TouchScreen
-  #define MINPRESSURE 10
-  #define MAXPRESSURE 1000
+  // --- MIGRACIÓN DE DATOS (solo el primer arranque de esta versión) ---
+  // Se leen los contadores de la zona antigua, se corrigen los kWh si vienen de la 1.9 y se
+  // copian a la zona nueva. La zona antigua no se toca y la marca nueva se escribe lo último:
+  // si se va la luz a medias, en el siguiente arranque se repite entera con el mismo
+  // resultado, y los kWh no pueden dividirse dos veces.
+  if ((long)eeprom_read_dword((uint32_t*)(direccionInicial+dirMarca)) != MAGIC_NUMBER) {
+      Serial.println("Primer arranque de esta version. Migrando datos...");
+      long marcaAntigua = (long)eeprom_read_dword((uint32_t*)dirMarcaAntigua);
+      long valores[6] = {0,0,0,0,0,0}; // EEPROM sin datos reconocibles: se empieza de cero
+      float parcial = 0.0;
+
+      if (marcaAntigua == 4011983 || marcaAntigua == 4011984 || marcaAntigua == 4011985) {
+          for(int i=0; i<6; i++) {
+              valores[i] = (long)eeprom_read_dword((uint32_t*)(dirAntigua+(i*4)));
+          }
+          if (marcaAntigua == 4011983) {
+              // Versión 1.9: valores apuntados a mano de la pantalla, si se han indicado
+              for(int i=0; i<6; i++) {
+                  if (valoresPantalla19[i] >= 0) { valores[i] = valoresPantalla19[i]; }
+              }
+              // La 1.9 sumaba 6,69 por grado en vez de 0,29: 23 veces de más
+              if (valores[ctrKWh] > 0) {
+                  Serial.print("KWh corregidos de "); Serial.print(valores[ctrKWh]);
+                  parcial = (valores[ctrKWh] % 23) / 23.0; // El resto de la división no se pierde
+                  valores[ctrKWh] = valores[ctrKWh] / 23;
+                  Serial.print(" a "); Serial.println(valores[ctrKWh]);
+              }
+          }
+          // Un contador negativo no es un dato válido (la 1.9 no ponía a cero el de kWh)
+          for(int i=0; i<6; i++) { if (valores[i] < 0) { valores[i] = 0; } }
+      }
+
+      for(int i=0; i<6; i++) {
+          eeprom_update_dword((uint32_t*)(direccionInicial+(i*4)), (uint32_t)valores[i]);
+          wdt_reset();
+      }
+      eeprom_update_float((float*)(direccionInicial+dirKwhParcial), parcial);
+      eeprom_update_dword((uint32_t*)(direccionInicial+dirMarca), (uint32_t)MAGIC_NUMBER);
+      Serial.println("Migracion completada.");
+  }
+
+  // Cargar datos
+  for(int i=0; i<6; i++) {
+      Mdatos[i]=(long)eeprom_read_dword((uint32_t*)(direccionInicial+(i*4)));
+  }
+  // Decimales de kWh pendientes. Si lo leído no es un valor válido (EEPROM sin usar), se parte de 0.
+  kwhParcialAcumulado = eeprom_read_float((float*)(direccionInicial+dirKwhParcial));
+  if (!(kwhParcialAcumulado >= 0.0 && kwhParcialAcumulado < 1.0)) { kwhParcialAcumulado = 0.0; }
+
+  pinMode(motorPIN, OUTPUT); digitalWrite(motorPIN,LOW);
+  pinMode(valvbioPIN, OUTPUT); digitalWrite(valvbioPIN,LOW);
+  pinMode(valvenfriaPIN, OUTPUT); digitalWrite(valvenfriaPIN,LOW);
+  pinMode(ledPIN, OUTPUT);
+  pinMode(zumbadorPIN, OUTPUT); digitalWrite(zumbadorPIN,LOW);
+  // Las sondas van a entradas analógicas (A11-A15), que no necesitan pinMode.
+
+  // --- OPTIMIZACIÓN PANTALLA: DIBUJAR ESTRUCTURA FIJA UNA VEZ ---
+  tft.setTextWrap(false); // Sin salto de línea automático: un texto largo no pisa la línea siguiente
+  tft.fillScreen(BLACK);
+  tft.setTextSize(3);
+  tft.setCursor(0,0);
+  for(int i=0; i<numeroSensores; i++) { 
+       tft.setTextColor(WHITE); // Blanco: es lo que más luce con la retroiluminación gastada
+       tft.setCursor(0, i*24); // Posicionamos manualmente
+       tft.print(Mnombres[i]);  
+       tft.setCursor(280, i*24);
+       tft.print("C");
+  }
+  // Etiquetas estadísticas fijas
+  tft.setTextSize(2);
+  tft.setCursor(0,144);
+  tft.setTextColor(GREEN); 
+  tft.print(MnomDatos[ctrKWh]); tft.print(": ");
   
-  // start reading from position memBase (address 0) of the EEPROM. Set maximumSize to EEPROMSizeUno 
-  // Writes before membase or beyond EEPROMSizeUno will only give errors when _EEPROMEX_DEBUG is set
-  EEPROM.setMemPool(20, EEPROMSizeMega);
-  
-  // Set maximum allowed writes to maxAllowedWrites. 
-  // More writes will only give errors when _EEPROMEX_DEBUG is set
-  EEPROM.setMaxAllowedWrites(10000);
-  //Coger la dirección inicial siempre en el mismo momento y en el mismo orden
-  direccionInicial = EEPROM.getAddress(4); //Primera dirección Long disponible a partir de la cual guardar
-
-//Reseteamos a 0 la zona de EEPROM necesaria durante la primera ejecución
-if (EEPROM.readLong(direccionInicial+45)!= 4011983) { //Si se ha reseteado ya, no lo volvemos a hacer
-  for(int i=0; i<5; i++) {               
-       EEPROM.writeLong(direccionInicial +(i*4),0);
-        }
-    EEPROM.writeLong(direccionInicial+45,4011983);
-    Serial.println("Borrado de EEPROM terminado");
-}
-
-//Para guardar en EEPROM datos concretos
-//EEPROM.writeLong(direccionInicial+(0),3000); //"Hrs motor ON"
-//EEPROM.writeLong(direccionInicial+(4),945); //"Hrs Arduino"
-//EEPROM.writeLong(direccionInicial+(8),200); //"CTR RELE Motor"
-//EEPROM.writeLong(direccionInicial+(12),0); //"CTR VALVULA Fuego"
-//EEPROM.writeLong(direccionInicial+(16),0); //"CTR VALVULA Enfriar"
-//EEPROM.writeLong(direccionInicial+(20),0); //"KWh RENOVABLES"
-        
-//Coger valores almacenados EEPROM
-for(int i=0; i<6; i++) {
-    Mdatos[i]=EEPROM.readLong(direccionInicial+(i*4)); 
-}
-Serial.println("Datos recopilados");
-
-pinMode(motorPIN, OUTPUT); digitalWrite(motorPIN,LOW);
-pinMode(valvbioPIN, OUTPUT); digitalWrite(valvbioPIN,LOW);
-pinMode(valvenfriaPIN, OUTPUT); digitalWrite(valvenfriaPIN,LOW);
-pinMode(ledPIN, OUTPUT);
-pinMode(zumbadorPIN, OUTPUT); digitalWrite(zumbadorPIN,LOW);
-for(int i=primerSensor; i<numeroSensores; i++) {
-  pinMode(i, INPUT);  
-}
-
+  tft.setTextColor(CYAN);
+  // Dibujamos las etiquetas de datos una vez (asumiendo posición fija aproximada)
+  // Nota: Para simplificar, en el loop se redibujará la parte inferior, 
+  // pero la parte superior de temperaturas ahora es mucho más estable.
 }
 
 //----------------------------------PROGRAMA PRINCIPAL-------------------------
 void loop() {
-  millisAnterior=millis(); //Recogemos valor millis al inicio del programa para sumar luego la diferencia a "segundos"
-  //time_t t = now(); //Cogemos la hora
-//*******************************RECOGIDA Y CÁLCULO TEMPERATURAS SONDAS*********
+  millisAnterior = millis(); 
 
-//Borrar array
-for(int i=0; i<numeroSensores; i++) 
-      {               
-         Msensores[i]=0;
-      }  
-
-//Recoge 5 veces para sacar medias
- for(int x=0; x<5; x++) 
-    {
-      for(int i=0; i<numeroSensores; i++) //termistores analógicos
-      {               
+  // --- RECOGIDA SONDAS ---
+  for(int i=0; i<numeroSensores; i++) { Msensores[i]=0; }  
+  for(int x=0; x<5; x++) {
+      for(int i=0; i<numeroSensores; i++) {               
          Msensores[i]=Msensores[i]+analogRead(i+primerSensor);
       }  
-      delay(25); // espera 25ms entre lecturas
-    }
-Serial.println("Recogidas temperaturas");
-//Sacar medias
-for(int i=0; i<numeroSensores; i++) //termistores analógicos
-      {               
-         Msensores[i]=(Msensores[i]/5)+calibTemps[i];
-      }  
-
-Serial.println("Medias obtenidas");
-//Comprobamos si las sondas están ok; si el valor es 0 (cero absoluto), la sonda estará desconectada
-error=0; //reseteamos siempre al principio del bucle
-for(int i=0; i<numeroSensores; i++) { //ermistores analógicos         
-    if (Msensores[i]<50) {
-      error++; //Avisamos con la alarma del error
-      }
-}  
-
-//Convertimos los valores a la temperatura correcta
-for(int i=0; i<numeroSensores; i++)
-   {
-    float v2 = (voltage*float(Msensores[i]))/1024.0f;  //Convertimos a voltios :)  
+      delay(25);
+      wdt_reset(); 
+  }
   
- // Parte 2: Calcular la resistencia con el valor de los voltios mediante la ecuación del divisor de voltaje
-  //voltage = 4.83
-  //R2 = 10000
-  //R1 = Thermistor resistance
-  //V2= v2
-  //so V2=(R2*V)/(R1+R2)
-  //and r1=((r2*v)/v2)-r2 <--final
-  
-  float r1a = (voltage*float(resistor))/v2;  
-  float r1 =r1a - resistor;
+  for(int i=0; i<numeroSensores; i++) { Msensores[i]=(Msensores[i]/5); }  
 
-  //Parte 3: Calcular la temperatura basandose en la ecuación Steinhart-Hart y la ecuación del valor Beta.
-  // T=B/ln(r1/rinfinit)
+  error=0; 
+  for(int i=0; i<numeroSensores; i++) { if (Msensores[i]<50) { error++; } }  
 
+  // Conversión a grados
+  for(int i=0; i<numeroSensores; i++) {
+    float v2 = (voltage*float(Msensores[i]))/1024.0f;  
+    float r1 = ((voltage*float(resistor))/v2) - resistor;
+    float T = B/log(r1*unodivr);
+    Msensores[i]=T-273.15 + calibTemps[i]; 
+  }  
 
-  float T = B/log(r1*unodivr);
-  Msensores[i]=T-273.15 + calibTemps[i]; //Convertimos a ºC, añadimos el valor de calibración y ya tenemos la temperatura
-}  
-Serial.println("Temperaturas convertidas");
+  // Comprobar excesos
+  for(int i=0; i<numeroSensores; i++) { if (Msensores[i]>95) { error++; } }  
 
-//Activamos alarma si alguna temp es excesiva
-for(int i=0; i<numeroSensores; i++) { //5 termistores analógicos               
-     if (Msensores[i]>90) {
-      error++; //Si se acumula algún error, haremos saltar la alarma en forma de zumbido
-     }
- }  
+  Mtempsens[0]=Msensores[0];
+  Mtempsens[1]=Msensores[2];
+  Mtempsens[2]=Msensores[4];
+  Mtempsens[3]=Msensores[3];
+  Mtempsens[4]=Msensores[1];
 
-//Guardamos valores anteriores
-for(int i=0; i<numeroSensores; i++) { 
-  MtempAnt[i]=Mtempsens[i];
-}
-
-//Pasamos los valores a la matriz en el orden que queremos en pantalla
-Mtempsens[0]=Msensores[0];
-Mtempsens[1]=Msensores[2];
-Mtempsens[2]=Msensores[4];
-Mtempsens[3]=Msensores[3];
-Mtempsens[4]=Msensores[1];
-
-//***************************COMPARACIÓN DE TEMPERATURAS SONDAS****************************
-//Comprobamos biomasa, y actuamos sobre motor y electroválvulas en consecuencia
-Serial.println("Comparando temperaturas"); //Atención; tengo en cuenta también Biomasa2 para activar por biomasa
-//Si el fuego está encendido, activar motor y electroválvula circuito biomasa (PRIORITARIO)
-//Para que según sube la temperatura, los deltas de activación disminuyan (y no se apague estando el fuego encendido), se multiplica por 20 se divide por la temperatura
-if ((Mtempsens[biomasa1]-Mtempsens[retorno])>= (DtFbiomasa*20/Mtempsens[biomasa1]) or (Mtempsens[biomasa2]-Mtempsens[retorno])>= (DtFbiomasa*20/Mtempsens[biomasa2])) { //or (Mtempsens[biomasa1]-Mtempsens[deposito])>= (DtFbiomasa*20/Mtempsens[biomasa1])) {
+  // --- LÓGICA DE CONTROL ---
+  if ((Mtempsens[biomasa1]-Mtempsens[retorno])>= umbralBiomasa(DtFbiomasa,Mtempsens[biomasa1]) or (Mtempsens[biomasa2]-Mtempsens[retorno])>= umbralBiomasa(DtFbiomasa,Mtempsens[biomasa2])) {
     valvula=true;
     motorON=true;
   }
-else { //Si lo anterior no se cumple, comprobar si ya no está caliente y si temperatura captador también está frío, apagar teniendo en cuenta que a mayor temperatura, menores diferencias
-  if ((Mtempsens[biomasa1]-Mtempsens[retorno])<= (Dtobiomasa*20/Mtempsens[biomasa1]) and (Mtempsens[biomasa2]-Mtempsens[retorno])<= (Dtobiomasa*20/Mtempsens[biomasa2])) {
-    motorON=false;
-    valvula=false;
-  }
-  //Si captador solar está caliente activamos motor
-  if ((Mtempsens[captador]-Mtempsens[deposito])>= DtFsolar) { //Si diferencia temp. captador y depósito mayor que el delta, activar motor
-    motorON=true;
+  else { 
+    if ((Mtempsens[biomasa1]-Mtempsens[retorno])<= umbralBiomasa(Dtobiomasa,Mtempsens[biomasa1]) and (Mtempsens[biomasa2]-Mtempsens[retorno])<= umbralBiomasa(Dtobiomasa,Mtempsens[biomasa2])) {
+      motorON=false;
+      valvula=false;
     }
-  //Si se activó por el captador, pero ya está frío, apagar motor
-  if ((Mtempsens[captador]-Mtempsens[retorno])< Dtosolar and valvula==false) {
-    motorON=false;
-  } 
- }
-
-//Serial.print("Temp deposito: ");
-//Serial.println(Mtempsens[deposito]);
-//Serial.print("Temp previa: ");
-//Serial.println(tempPrevia);
-
-//Dependiendo del resultado de las anteriores comprobaciones, actuamos sobre el motor y electroválvula
-if (motorON==true) {
-    if (digitalRead(motorPIN)==LOW) { //Se activa relé; contamos el número de activaciones
-    Mdatos[ctrReleMotor]++;
-    tempPrevia=Mtempsens[deposito]; //Guardamos temperatura actual deposito
-    segundosInicioMotor=segundos; //Y activamos el contador de tiempo uso motor
-  }
-  digitalWrite(motorPIN,HIGH);
-  }
-else  {
-    //Hasta que no pase minTempMotor (seg) no paramos el motor para evitar activaciones intermitentes
-	if (digitalRead(motorPIN)==HIGH) {
-    if ((segundos-segundosInicioMotor)<minTimeMotor) {
+    if ((Mtempsens[captador]-Mtempsens[deposito])>= DtFsolar) { 
       motorON=true;
-    }
-    else {
-      //Cada vez que paramos el motor, comprobamos diferencia temp. depósito y añadimos kwh ahorrados
-      if (Mtempsens[deposito]>tempPrevia) {
-        Serial.print("Valor kwh");
-        Serial.println(kwhGrado);
-        kwhAhorro=(Mtempsens[deposito]-tempPrevia)*kwhGrado;
-        Serial.print("Ahorro");
-        Serial.println(kwhAhorro);
-        Mdatos[ctrKWh]=Mdatos[ctrKWh]+int(kwhAhorro); //Guardamos el dato
-        segundosValvula=segundos; //Iniciamos cuenta atrás
       }
-      digitalWrite(motorPIN,LOW);
+    if ((Mtempsens[captador]-Mtempsens[retorno])< Dtosolar and valvula==false) {
+      motorON=false;
+    } 
+   }
+
+  // --- GESTIÓN MOTOR Y CÁLCULO ENERGÍA ---
+  if (motorON==true) {
+      if (digitalRead(motorPIN)==LOW) { 
+        Mdatos[ctrReleMotor]++;
+        tempPrevia=Mtempsens[deposito]; 
+        segundosInicioMotor=segundos; 
       }
-    }
-}
-
-if (valvula==false and (segundos-segundosValvula)>=600) { //Si el motor sigue apagado 10 minutos, apagamos válvula tres vías.
-      tresvias=false;  //Para evitar accionamientos innecesarios en las bajadas de temp por recargas de leña
-}
-if (valvula==true) {
-  tresvias=true;
-}
-
-//Según el valor de tresvías (válvula) actuamos
-if (tresvias==true) {
-    if (digitalRead(valvbioPIN)==LOW) { //Se activa relé; contamos el número de activaciones
-      Mdatos[ctrValvulaFuego]++;
+      digitalWrite(motorPIN,HIGH);
+  }
+  else  {
+    if (digitalRead(motorPIN)==HIGH) {
+      if ((segundos-segundosInicioMotor)<minTimeMotor) {
+        motorON=true;
+      }
+      else {
+        // Cálculo de energía acumulada con decimales
+        if (Mtempsens[deposito]>tempPrevia) {
+          double energiaCiclo = (Mtempsens[deposito]-tempPrevia)*kwhGrado; 
+          
+          kwhParcialAcumulado += energiaCiclo;
+          
+          if (kwhParcialAcumulado >= 1.0) {
+              int enteros = int(kwhParcialAcumulado);
+              Mdatos[ctrKWh] = Mdatos[ctrKWh] + enteros;
+              kwhParcialAcumulado = kwhParcialAcumulado - enteros;
+          }
         }
-    digitalWrite(valvbioPIN, HIGH);
-}
-else  {
-    digitalWrite(valvbioPIN,LOW);
+        // Los 10 minutos de espera de la tres vías cuentan siempre desde que para el motor
+        // (antes solo si el depósito había ganado temperatura, y si no, se cerraba al momento).
+        segundosValvula=segundos;
+        digitalWrite(motorPIN,LOW);
+        }
+      }
   }
 
-//Si la temperatura del depósito es excesiva, o éste no absorve suficiente calor del serpentín, activar el relé de enfriamiento (desvío a calefacción)
-if (((Mtempsens[deposito]> DtFEnfriar) and motorON==true) or (motorON==true and Mtempsens[biomasa1]>TempDesvio)) {
-    if (digitalRead(valvenfriaPIN)==LOW) { //Se activa relé; contamos el número de activaciones
-    MnomDatos[ctrValvulaEnfriar]++;
+  if (valvula==false and (segundos-segundosValvula)>=600) { tresvias=false; }
+  if (valvula==true) { tresvias=true; }
+
+  if (tresvias==true) {
+      if (digitalRead(valvbioPIN)==LOW) { Mdatos[ctrValvulaFuego]++; }
+      digitalWrite(valvbioPIN, HIGH);
+  } else  {
+      digitalWrite(valvbioPIN,LOW);
   }
-  Serial.println("Activar válvula desvío circuito enfriado");
-  digitalWrite(valvenfriaPIN,HIGH);
-}
-else { //Desactivar la válvula enfriado si la temp depósito ha bajado suficiente o el motor se ha parado (ya no hay más aporte de calor)
-    if ((Mtempsens[biomasa1]<(TempDesvio-5) and Mtempsens[deposito]< DtoEnfriar) or motorON==false ) {//
-    digitalWrite(valvenfriaPIN,LOW);
-  }
-}
-  
-Serial.println("Mostramos en pantalla");
-// Y por ultimo lo mandamos a la pantalla LCD
-//Cada hora actualizamos texto y estadísticas (y en los primeros segundos)
-if ((segundos-segundosRefresca)>=3600 or millis()<8000) {
-    segundosRefresca=segundos;
-    tft.fillScreen(BLACK); //Es muy lento, tenerlo en cuenta
-    tft.setTextSize(3);
-    tft.setCursor(0,0);
-    for(int i=0; i<numeroSensores; i++) { //5 termistores analógicos
-          tft.setTextColor(YELLOW);
-          tft.print(Mnombres[i]);  
-          tft.println("     C");
+
+  // --- VÁLVULA ENFRIADO ---
+  if (((Mtempsens[deposito]> DtFEnfriar) and motorON==true) or (motorON==true and Mtempsens[biomasa1]>TempDesvio)) {
+      if (digitalRead(valvenfriaPIN)==LOW) { 
+        Mdatos[ctrValvulaEnfriar]++; 
       }
-    //Escribimos estadísticas
-    tft.setCursor(0,144);
-    tft.setTextSize(2);
-    tft.setTextColor(GREEN); //Indicamos ahorro Kwh y CO2 evitado
-    tft.print(MnomDatos[ctrKWh]);
-    tft.print(": ");
-    tft.println(Mdatos[ctrKWh]);
-//    tft.print("- Kg CO2: ");
-//    tft.print(int(Mdatos[ctrKWh]*0.2016));
-    tft.setTextColor(BLUE);
-    for(int i=0; i<numeroSensores; i++) //Datos 
-        {               
-            tft.print(MnomDatos[i]);  
+    digitalWrite(valvenfriaPIN,HIGH);
+  }
+  else { 
+      if ((Mtempsens[biomasa1]<(TempDesvio-5) and Mtempsens[deposito]< DtoEnfriar) or motorON==false ) {
+      digitalWrite(valvenfriaPIN,LOW);
+    }
+  }
+
+  // --- ANTIBLOQUEO DE VÁLVULAS ---
+  // Cada 'segAntibloqueo' (una semana) se activan 'segActivaAntibloqueo' segundos las dos
+  // válvulas (fuego y enfriado) para que no se agarroten. Solo se mueve la que en ese momento
+  // está desactivada: la que ya está activada se está usando y no lo necesita.
+  // No se cuentan en los contadores CTR VALVULA.
+  if ((segundos - segundosAntibloqueo) >= segAntibloqueo) {
+    segundosAntibloqueo = segundos;
+    boolean moverFuego   = (digitalRead(valvbioPIN)==LOW);
+    boolean moverEnfriar = (digitalRead(valvenfriaPIN)==LOW);
+
+    if (moverFuego or moverEnfriar) {
+      Serial.println("Antibloqueo valvulas...");
+      if (moverFuego)   { digitalWrite(valvbioPIN,HIGH); }
+      if (moverEnfriar) { digitalWrite(valvenfriaPIN,HIGH); }
+
+      // Espera troceada para no dejar pasar el periodo del watchdog
+      for(int w=0; w<(segActivaAntibloqueo*10); w++) {
+        delay(100);
+        wdt_reset();
+      }
+
+      // Se devuelven a reposo solo las que hemos movido nosotros
+      if (moverFuego)   { digitalWrite(valvbioPIN,LOW); }
+      if (moverEnfriar) { digitalWrite(valvenfriaPIN,LOW); }
+    }
+  }
+
+  // --- ACTUALIZACIÓN PANTALLA SIN PARPADEO ---
+  // [Fix5] Condición de refresco inicial: 'segundos < 10' en lugar de 'millis() < 8000'.
+  // millis() se congela durante el sleep y no es fiable como indicador de primer arranque.
+  if ((segundos-segundosRefresca)>=3600 || segundos < 10) {
+      segundosRefresca=segundos;
+
+      // Imprimimos valores estadísticos usando color de fondo para borrar lo previo
+      tft.setTextSize(2);
+      
+      // KWh
+      tft.setCursor(192, 144); // Justo detrás de "KWh RENOVABLES: " (16 caracteres de 12 px)
+      tft.setTextColor(GREEN, BLACK);
+      tft.print(Mdatos[ctrKWh]); tft.print("   "); // Espacios extra para limpiar dígitos viejos
+
+      // Resto de estadísticas: 5 líneas de 16 px desde y=160 (la última acaba en 240, el alto de la pantalla)
+      tft.setTextColor(CYAN, BLACK);
+      int yPos = 160;
+      for(int i=0; i<5; i++) { // Los 5 primeros datos de Mdatos; el sexto (kWh) va en su línea
+            tft.setCursor(0, yPos);
+            tft.print(MnomDatos[i]);
             tft.print(": ");
-            tft.println(Mdatos[i]);
-        }  
-}
-
-//Cada pocos seg. sólo actualizamos datos *********
-tft.setTextSize(3);
-for(int i=0; i<numeroSensores; i++) {//termistores analógicos
-    //Borramos anterior
-    tft.setTextColor(BLACK);
-    tft.setCursor(162,i*24);
-    if (Mtempsens[i]<=-270) {
-      tft.print("ERROR");
-    }
-    else {
-      grados=int(MtempAnt[i]);
-        if (grados<10) {
-          tft.print(" ");
-        }
-        tft.print(grados); //Grados
-        tft.print(",");
-        decimas=(MtempAnt[i]-grados)*10;
-        tft.println(abs(decimas)); //décimas de grado
-    }
-    
-    tft.setTextColor(YELLOW);
-    tft.setCursor(162,i*24);
-    if (Mtempsens[i]>-270) { //tiene un dato válido
-      if ((i==captador) || (i==biomasa1) || (i==biomasa2)) { //Si sonda captador o biomasa tienen mucha diferencia con respecto de depósito y retorno
-        if ((Mtempsens[i]-Mtempsens[i+1])>difTemp) {
-          tft.setTextColor(RED); //Ponemos la temperatura en rojo
-          error++; //Activamos alarma
-        }
+            tft.print(Mdatos[i]); tft.print("   ");
+            yPos += 16;
       }
-      grados=int(Mtempsens[i]);
-      if (grados<10) {
-        tft.print(" ");
-      }
-      tft.print(grados); //Grados
-      tft.print(",");
-      decimas=(Mtempsens[i]-grados)*10;
-      tft.println(abs(decimas)); //décimas de grado
-    }
-    else { //La temp es incorrecta
-      tft.setTextColor(RED);
-      tft.println("ERROR");
-      error++;
-    }
-}
-//TEXTO DE AVISO
-tft.setTextColor(BLACK);
-tft.setCursor(0,120);
-tft.print(TextoAnt);
-//Ponemos lo nuevo
-tft.setCursor(0,120);
-tft.setTextSize(3);
-if (motorON==true) {
-  tft.setTextColor(RED);
-  tft.print("MOTOR ON");
-  TextoAnt="MOTOR ON";
-}
-else {
-    tft.setTextColor(GREEN); //Indicamos ahorro KWh renovables
-    tft.print("MOTOR OFF");
-    TextoAnt="MOTOR OFF";
   }
-if (digitalRead(valvenfriaPIN)==HIGH) { //Indicamos si está la válvula de enfriado activada
-tft.setTextColor(WHITE);
-tft.print(" ENFRIA");
-TextoAnt=String(TextoAnt + " ENFRIA");
-}
-else {
-  if (digitalRead(valvbioPIN)==HIGH) { //Electroválvula activada
-  tft.setTextColor(WHITE);
-  tft.print(" BIOMASA");
-  TextoAnt=String(TextoAnt + " BIOMASA");
-  }
-}
-  
-//DEBUG *************
-//Serial.print("Millis: ");
-//Serial.println(segundos);
-//Serial.print(F("MillisMotor: "));
-//Serial.println(millisInicioMotor);
 
-
-// _______________________________ GUARDAMOS TIEMPOS _______________________________________
-//*** Si el motor ha estado activado, sumamos el tiempo y lo guardamos *******
-//Estuvo encendido y acaba de apagarse; sumamos tiempo al contador de horas del motor y reseteamos
-if (motorON==false and segundosInicioMotor>0) { 
-    Mdatos[hrsMotorOn]= Mdatos[hrsMotorOn] + ((segundos+restoSegundosMotor-segundosInicioMotor)/3600);
-    restoSegundosMotor=(segundos+restoSegundosMotor-segundosInicioMotor)-(int((segundos+restoSegundosMotor-segundosInicioMotor)/3600)*3600);
-    segundosInicioMotor=0;
-}
-//DEBUG ***********
-//Serial.print("HrsMotorOn: ");
-//Serial.println(Mdatos[hrsMotorOn]);
-//Serial.print("restoHrsMotor: ");
-//Serial.println(restoSegundosMotor);
-
-//*** Cada 3 horas salvamos a la EEPROM los datos que han cambiado (no hacerlo mas frecuente para prevenir el envejecimiento prematuro de la FLASH)
-if ((segundos-segundosArduino)>=(3600*3)) { //Si ha pasado tres horas
-      Serial.println("Guardamos horas Arduino y resto de datos en EEPROM");
-      Mdatos[hrsArduino]=Mdatos[hrsArduino]+3; //hrs Arduino
-      segundosArduino=segundos; //Actualizamos
-      //Comprobamos si el contador de activado de válvula de desvío enfriamiento ha llegado a cero para activarla 5 segundos
-      //Evitamos posibles agarrotamientos por falta de uso.
-      activarValvEnfria++;
-      if (activarValvEnfria>=horasValvEnfria) {
-        activarValvEnfria=0;
-        digitalWrite(valvenfriaPIN,HIGH);
-        delay(5000);
-        digitalWrite(valvenfriaPIN,LOW);
+  // Temperaturas (Actualización frecuente)
+  tft.setTextSize(3);
+  for(int i=0; i<numeroSensores; i++) {
+      
+      // Borrado inteligente: Imprimir el valor anterior en NEGRO, o usar fondo (mejor fondo)
+      tft.setCursor(162,i*24);
+      
+      if (Mtempsens[i]<=-270) { 
+          tft.setTextColor(RED, BLACK);
+          tft.print("ERROR "); // Espacio final para borrar el sexto carácter de una temperatura anterior
       }
-	    //Salvamos los datos cambiados
-	    for(int i=0; i<6; i++) { 
-		    EEPROM.writeLong(direccionInicial+(i*4),Mdatos[i]);
+      else {
+        // Lógica de color de temperatura
+        uint16_t colorTemp = WHITE;
+        if ((i==captador) || (i==biomasa1) || (i==biomasa2)) { 
+          if ((Mtempsens[i]-Mtempsens[i+1])>difTemp) {
+            colorTemp = RED; 
+            error++; 
+          }
         }
-}
-//_______________________________________________________________________
+        
+        tft.setTextColor(colorTemp, BLACK);
+        
+        grados=int(Mtempsens[i]);
+        // Alineación: hueco delante solo de 0 a 9 grados. Los negativos ya llevan el signo; con
+        // el hueco, "-12,5" ocuparía 7 caracteres y borraría parte de la "C" de la derecha.
+        if (grados==0 && Mtempsens[i]<0) { tft.print("-"); } // Entre -0,9 y -0,1 el signo se perdía
+        else if (grados>=0 && grados<10) { tft.print(" "); }
+        tft.print(grados); tft.print(",");
+        decimas=(Mtempsens[i]-grados)*10;
+        tft.print(abs(decimas)); tft.print(" "); // Espacio final por si bajamos de 3 a 2 dígitos
+      }
+  }
 
-Serial.println("hacemos parpadear LED");
-   //Hacemos parpadear al LED comprobando el tiempo desde la última activación
-  if ((segundos-timeLED)>2) {
-      digitalWrite(ledPIN,HIGH); //enciende LED indicando funcioanmiento
-      timeLED=segundos;
+  // AVISOS TEXTO
+  // Sobrescribimos en el mismo sitio. La línea entera son 9 + 8 = 17 caracteres de 18 px
+  // (306 de los 320 px de ancho): no puede ser más larga o se sale de la pantalla.
+  tft.setCursor(0,120); tft.setTextSize(3);
+  if (motorON==true) {
+    tft.setTextColor(RED, BLACK); tft.print("MOTOR ON "); // Espacio final para borrar la "F" de "OFF"
   }
   else {
-     digitalWrite(ledPIN,LOW); //apaga led
-     }
-
-if (error>0) { //Si hay algún problema, hacemos sonar la alarma intermitentemente
-  for(int i=0; i<frecseg; i++) { //Durante el tiempo de espera
-    digitalWrite(zumbadorPIN,HIGH);
-    delay(300);
-    digitalWrite(zumbadorPIN,LOW);
-    delay(700);
+      tft.setTextColor(GREEN, BLACK); tft.print("MOTOR OFF");
     }
+
+  // Estado Válvulas (Añadimos al lado)
+  // El color de fondo tiene que ser distinto del de texto: si son iguales la librería no
+  // pinta el fondo y los espacios no borran nada.
+  if (digitalRead(valvenfriaPIN)==HIGH) {
+    tft.setTextColor(ROJO_CLARO, BLACK); tft.print(" ENFRIA ");
   }
-else {
-    digitalWrite(zumbadorPIN,LOW);
-    //Serial.println("Dormimos un poco... ZZZ");
-    segundos=segundos + ((float(millis()-millisAnterior))/1000);
-    for(int i=0; i<frecseg; i++) {
-        enterSleep(); //delay(frecseg*1000);  //Bucle se ejecuta cada frecseg segundos
-        segundos=segundos+2; //Actualizamos tiempo
+  else if (digitalRead(valvbioPIN)==HIGH) {
+    tft.setTextColor(VERDE_CLARO, BLACK); tft.print(" BIOMASA");
+  } else {
+    tft.setTextColor(WHITE, BLACK); tft.print("        "); // Borrar texto válvula si no hay
+  }
+  
+  // _______________________________ GUARDADO TIEMPOS _______________________________________
+  if (motorON==false and segundosInicioMotor>0) { 
+    // [Fix6] Orden de operaciones corregido: primero la resta (que es segura con unsigned long
+    // incluso con desbordamiento), luego la suma del resto acumulado.
+    // El orden anterior (segundos + restoSegundosMotor - segundosInicioMotor) podía desbordar
+    // en la suma intermedia si segundos estaba cerca del límite de unsigned long.
+    unsigned long duracion = (segundos - segundosInicioMotor) + restoSegundosMotor;
+    Mdatos[hrsMotorOn] += duracion / 3600;
+    restoSegundosMotor = duracion % 3600;
+    segundosInicioMotor = 0;
+  }
+
+  // --- GUARDADO EEPROM ---
+  if ((segundos-segundosArduino)>=(3600*3)) {
+       Serial.println("Chequeo periodico 3h...");
+       Mdatos[hrsArduino] += 3;
+       segundosArduino = segundos;
+
+      // Guardado directo con las funciones 'update' de avr-libc: solo escriben los bytes que
+      // cambian y no pasan por el tope de 10.000 escrituras por arranque de EEPROMEx, que al
+      // alcanzarse dejaba de guardar sin avisar.
+      for(int i=0; i<6; i++) {
+         eeprom_update_dword((uint32_t*)(direccionInicial+(i*4)), (uint32_t)Mdatos[i]);
+         wdt_reset();
+        }
+      eeprom_update_float((float*)(direccionInicial+dirKwhParcial), kwhParcialAcumulado);
+      wdt_reset();
+  }
+
+  // LED
+  if ((segundos-timeLED)>2) {
+      digitalWrite(ledPIN,HIGH); 
+      timeLED=segundos;
+  }
+  else { digitalWrite(ledPIN,LOW); }
+
+  wdt_reset(); 
+
+  // Sleep y Alarma
+  if (error>0) { 
+    for(int i=0; i<frecseg; i++) { 
+      digitalWrite(zumbadorPIN,HIGH);
+      delay(300); wdt_reset();
+      digitalWrite(zumbadorPIN,LOW);
+      delay(700); wdt_reset();
+      }
     }
+  else {
+      digitalWrite(zumbadorPIN,LOW);
+
+      for(int i=0; i<frecseg; i++) {
+          enterSleep();
+          // Nos despierta la interrupción del watchdog a los 2 segundos aprox.
+          // Durante el sleep millis() está parado, así que ese tiempo se suma aparte.
+          milisPendientes += 2000;
+      }
+  }
+
+  // --- RELOJ ---
+  // Tiempo despierto de esta vuelta (lecturas, pantalla, pitidos de alarma, antibloqueo...),
+  // medido con millis(). Se acumula en milisegundos y solo se pasan a 'segundos' los enteros:
+  // así no se pierde la fracción de cada vuelta ni se para el reloj mientras suena la alarma.
+  milisPendientes += millis() - millisAnterior;
+  segundos += milisPendientes / 1000;
+  milisPendientes %= 1000;
 }
 
-if (segundosInicioMotor>=segundos) { //Tenemos en cuenta si se ha desbordado segundos
-   segundosInicioMotor=segundos; 
-   segundosArduino=segundos;
-   segundosValvula=segundos;
-   segundosRefresca=0;
-   millisAnterior=millis();
-    } 
+// INTERRUPCIONES
+ISR(WDT_vect) { }
 
-
-//código para depuración
-//    Serial.print(F("Valor kwh"));
-//    Serial.println(kwhGrado);
-//    kwhAhorro=(Mtempsens[deposito]-Mtempsens[retorno])*kwhGrado; //para depurar
-//    Serial.print(F("Ahorro"));
-//    Serial.println(kwhAhorro);
-
-//THE END
-}
-
-
-//RUTINAS
-//Code from http://donalmorrissey.blogspot.com.es/2010/04/sleeping-arduino-part-5-wake-up-via.html
-/***************************************************
- *  Name:        ISR(WDT_vect)
- *
- *  Returns:     Nothing.
- *
- *  Parameters:  None.
- *
- *  Description: Watchdog Interrupt Service. This
- *               is executed when watchdog timed out.
- *
- ***************************************************/
-ISR(WDT_vect)
-{
- //Aquí el código que queremos se ejecute cuando el watchdog "despierta" al procesador
-
-}
-
-
-
-/***************************************************
- *  Name:        enterSleep
- *
- *  Returns:     Nothing.
- *
- *  Parameters:  None.
- *
- *  Description: Enters the arduino into sleep mode.
- *
- ***************************************************/
-void enterSleep(void)
-{
-  set_sleep_mode(SLEEP_MODE_PWR_DOWN);   /* EDIT: could also use SLEEP_MODE_PWR_SAVE for less power consumption. */
+void enterSleep(void) {
+  set_sleep_mode(SLEEP_MODE_PWR_DOWN); 
   sleep_enable();
-  
-  /* Now enter sleep mode. */
   sleep_mode();
-  
-  /* The program will continue from here after the WDT timeout*/
-  sleep_disable(); /* First thing to do is disable sleep. */
-  
-  /* Re-enable the peripherals. */
+  sleep_disable(); 
   power_all_enable();
 }
