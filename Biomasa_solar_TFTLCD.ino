@@ -37,6 +37,18 @@
  * - Colores: textos y temperaturas en blanco (antes amarillo), contadores en cian (antes
  *   azul), BIOMASA en verde claro y ENFRIA en rojo claro. Temperaturas negativas bien alineadas.
  *
+ * Versión 2.3 (12/12/2026):
+ * - Contadores iniciales para una placa nueva: si al arrancar los seis contadores están a 0,
+ *   se cargan los de la tabla 'contadoresIniciales'.
+ *
+ * Versión 2.4 (12/12/2026):
+ * Para que el motor no esté arrancando y parando cada pocos minutos:
+ * - Temperatura mínima de biomasa para arrancar (30 ºC): ya no arranca sin fuego.
+ * - Con fuego, el motor funciona al menos 30 minutos seguidos (antes 3). Con sol sigue en 3.
+ * - Paradas más tardías: biomasa de 4 a 2 (40/temperatura) y solar de 5 a 3 ºC.
+ * - La válvula de fuego sigue abierta mientras el motor está en marcha por biomasa (antes
+ *   podía cerrarse durante el tiempo mínimo de motor).
+ *
  * OBJETIVO: Prototipo control de sistema casero mixto biomasa-solar térmica
  *
  * This program is free software; you can redistribute it and/or
@@ -44,7 +56,7 @@
  * version 2 as published by the Free Software Foundation.
  */
 
-#define Copyright "Copyright 2016-26 Ringmaster v2.2"
+#define Copyright "Copyright 2016-26 Ringmaster v2.4"
 
 //Librerías
 #include <avr/sleep.h>
@@ -107,9 +119,10 @@ const int resistor = 6800;
 const float voltage = 5.01; // Nota: Idealmente medir Vcc real periódicamente
 
 const byte DtFsolar = 10; 
-const byte Dtosolar = 5; 
-const byte DtFbiomasa = 12; 
-const byte Dtobiomasa = 4; 
+const byte Dtosolar = 3;    // Parada solar: captador menos de 3 ºC por encima del retorno (antes 5)
+const byte DtFbiomasa = 12;
+const byte Dtobiomasa = 2;  // Parada biomasa: 40/temperatura (antes 4, es decir 80/temperatura)
+const byte minTempBio = 30; // Temperatura mínima de la biomasa para arrancar: por debajo no hay fuego
 const byte DtFEnfriar = 47; 
 const byte DtoEnfriar = 40; 
 const byte TempDesvio = 60; 
@@ -117,7 +130,8 @@ const byte TempDesvio = 60;
 const int frecseg = 1; 
 const byte difTemp = 40; 
 const double ltsdeposito = 250; // Litros reales del depósito
-const int minTimeMotor = 180; 
+const int minTimeMotor = 180;      // Segundos mínimos de motor en marcha por sol
+const int minTimeMotorBio = 1800;  // Segundos mínimos de motor en marcha por biomasa (30 minutos)
 
 #define ledPIN 13 
 #define motorPIN 25 
@@ -147,7 +161,8 @@ const char* Mnombres[]={"Captador:","Biomasa1:","Biomasa2:","Retorno: ","Deposit
 
 boolean motorON=false; 
 boolean valvula=false; 
-boolean tresvias=false; 
+boolean tresvias=false;
+boolean marchaBiomasa=false; // El motor está en marcha por biomasa (y no solo por sol)
 
 long Mdatos[6] = {0,0,0,0,0,0}; 
 const char* MnomDatos[]={"Hrs motor ON","Hrs Arduino","CTR RELE Motor","CTR VALVULA Fuego","CTR VALVULA Enfriar","KWh RENOVABLES"}; 
@@ -200,13 +215,22 @@ const int direccionInicial = 100;
 // 4011985 = v2.1 (kWh ya corregidos).
 const long MAGIC_NUMBER = 4011986;
 
-// OPCIONAL, solo para la primera carga sobre la versión 1.9. La 1.9 dejaba de guardar en EEPROM
-// a los 208 días seguidos encendida, así que lo guardado puede ser más antiguo que lo que
-// muestra la pantalla. Si antes de cargar esta versión apuntas los valores de la pantalla,
-// ponlos aquí tal cual se ven (los KWh sin corregir: se dividen entre 23 igualmente) y se
-// usarán en lugar de los de la EEPROM. Con -1 se usa lo guardado en la EEPROM.
+// VALORES DE LA PANTALLA CON LA VERSIÓN 1.9, leídos de la foto del 12/12/2026. Solo se usan en
+// la primera carga sobre la 1.9. La 1.9 dejaba de guardar en EEPROM a los 208 días seguidos
+// encendida, así que lo guardado puede ser más antiguo que lo que mostraba la pantalla: de
+// cada contador se toma el mayor de los dos. Van tal cual se veían, con los KWh sin corregir
+// (se dividen entre 23 después). Con -1 no se tiene en cuenta.
 // Orden: Hrs motor ON, Hrs Arduino, CTR RELE Motor, CTR VALVULA Fuego, CTR VALVULA Enfriar, KWh.
-const long valoresPantalla19[6] = {-1,-1,-1,-1,-1,-1};
+const long valoresPantalla19[6] = {14855, 93696, 192621, 17193, 0, 1283439};
+
+// CONTADORES INICIALES PARA UNA PLACA NUEVA. Si al arrancar los seis contadores están a 0
+// (placa recién cambiada, sin datos en su EEPROM), se cargan estos valores y se guardan.
+// Si alguno de los seis es distinto de 0, la placa ya tiene sus datos y esta tabla no se usa.
+// Son valores ya correctos: los KWh van como se ven en pantalla desde la 2.2, sin dividir.
+// Con todo a 0 la tabla no hace nada. Conviene ponerla al día antes de cambiar de placa.
+// Valores de la foto del 12/12/2026; los KWh son 1283439 / 23 = 55801.
+// Orden: Hrs motor ON, Hrs Arduino, CTR RELE Motor, CTR VALVULA Fuego, CTR VALVULA Enfriar, KWh.
+const long contadoresIniciales[6] = {14855, 93696, 192621, 17193, 0, 55801};
 
 // Diferencia de temperatura exigida entre biomasa y retorno: baja según sube la temperatura
 // de la biomasa (dt*20/temp). Por debajo de 1 ºC se calcula como si fuera 1 ºC, porque con
@@ -219,7 +243,7 @@ float umbralBiomasa(byte dt, double temp) {
 
 void setup() {
   Serial.begin(9600);
-  Serial.println("Arduino Working OK - Version 2.2");
+  Serial.println("Arduino Working OK - Version 2.4");
 
   // WATCHDOG SETUP (2 Segundos)
   MCUSR &= ~(1<<WDRF);
@@ -265,9 +289,9 @@ void setup() {
               valores[i] = (long)eeprom_read_dword((uint32_t*)(dirAntigua+(i*4)));
           }
           if (marcaAntigua == 4011983) {
-              // Versión 1.9: valores apuntados a mano de la pantalla, si se han indicado
+              // Versión 1.9: entre lo guardado y lo apuntado de la pantalla, el mayor
               for(int i=0; i<6; i++) {
-                  if (valoresPantalla19[i] >= 0) { valores[i] = valoresPantalla19[i]; }
+                  if (valoresPantalla19[i] > valores[i]) { valores[i] = valoresPantalla19[i]; }
               }
               // La 1.9 sumaba 6,69 por grado en vez de 0,29: 23 veces de más
               if (valores[ctrKWh] > 0) {
@@ -294,6 +318,24 @@ void setup() {
   for(int i=0; i<6; i++) {
       Mdatos[i]=(long)eeprom_read_dword((uint32_t*)(direccionInicial+(i*4)));
   }
+  // Un contador negativo no es un dato válido: se trata como 0. (La 1.9, en una placa sin
+  // usar, dejaba los KWh en -1 porque solo ponía a cero cinco de los seis contadores.)
+  for(int i=0; i<6; i++) { if (Mdatos[i] < 0) { Mdatos[i] = 0; } }
+
+  // Placa nueva: con los seis contadores a 0 se parte de los valores de 'contadoresIniciales'
+  boolean todosACero = true;
+  for(int i=0; i<6; i++) { if (Mdatos[i] != 0) { todosACero = false; } }
+  if (todosACero) {
+      for(int i=0; i<6; i++) {
+          if (contadoresIniciales[i] > 0) {
+              Mdatos[i] = contadoresIniciales[i];
+              eeprom_update_dword((uint32_t*)(direccionInicial+(i*4)), (uint32_t)Mdatos[i]);
+              wdt_reset();
+          }
+      }
+      Serial.println("Contadores a 0: cargados los valores iniciales.");
+  }
+
   // Decimales de kWh pendientes. Si lo leído no es un valor válido (EEPROM sin usar), se parte de 0.
   kwhParcialAcumulado = eeprom_read_float((float*)(direccionInicial+dirKwhParcial));
   if (!(kwhParcialAcumulado >= 0.0 && kwhParcialAcumulado < 1.0)) { kwhParcialAcumulado = 0.0; }
@@ -366,7 +408,11 @@ void loop() {
   Mtempsens[4]=Msensores[1];
 
   // --- LÓGICA DE CONTROL ---
-  if ((Mtempsens[biomasa1]-Mtempsens[retorno])>= umbralBiomasa(DtFbiomasa,Mtempsens[biomasa1]) or (Mtempsens[biomasa2]-Mtempsens[retorno])>= umbralBiomasa(DtFbiomasa,Mtempsens[biomasa2])) {
+  // Hay fuego si una sonda de biomasa está a 'minTempBio' o más y supera al retorno en el umbral.
+  // Sin el mínimo, el motor arrancaba sin fuego con la caldera templada y el retorno frío.
+  boolean fuego1 = (Mtempsens[biomasa1]>=minTempBio) and ((Mtempsens[biomasa1]-Mtempsens[retorno])>= umbralBiomasa(DtFbiomasa,Mtempsens[biomasa1]));
+  boolean fuego2 = (Mtempsens[biomasa2]>=minTempBio) and ((Mtempsens[biomasa2]-Mtempsens[retorno])>= umbralBiomasa(DtFbiomasa,Mtempsens[biomasa2]));
+  if (fuego1 or fuego2) {
     valvula=true;
     motorON=true;
   }
@@ -384,8 +430,9 @@ void loop() {
    }
 
   // --- GESTIÓN MOTOR Y CÁLCULO ENERGÍA ---
+  if (valvula==true) { marchaBiomasa=true; } // Con fuego, el tiempo mínimo de motor es el largo
   if (motorON==true) {
-      if (digitalRead(motorPIN)==LOW) { 
+      if (digitalRead(motorPIN)==LOW) {
         Mdatos[ctrReleMotor]++;
         tempPrevia=Mtempsens[deposito]; 
         segundosInicioMotor=segundos; 
@@ -394,7 +441,9 @@ void loop() {
   }
   else  {
     if (digitalRead(motorPIN)==HIGH) {
-      if ((segundos-segundosInicioMotor)<minTimeMotor) {
+      // Tiempo mínimo en marcha: 30 minutos si ha habido fuego en este arranque, 3 si solo sol.
+      // Con fuego conviene evacuar el calor de seguido en vez de arrancar y parar.
+      if ((segundos-segundosInicioMotor)<(unsigned long)(marchaBiomasa ? minTimeMotorBio : minTimeMotor)) {
         motorON=true;
       }
       else {
@@ -414,12 +463,15 @@ void loop() {
         // (antes solo si el depósito había ganado temperatura, y si no, se cerraba al momento).
         segundosValvula=segundos;
         digitalWrite(motorPIN,LOW);
+        marchaBiomasa=false;
         }
       }
   }
 
-  if (valvula==false and (segundos-segundosValvula)>=600) { tresvias=false; }
-  if (valvula==true) { tresvias=true; }
+  // La tres vías está abierta con fuego y mientras el motor siga en marcha por biomasa (tiempo
+  // mínimo incluido); después, 10 minutos más desde que para el motor.
+  if (valvula==true or (marchaBiomasa==true and digitalRead(motorPIN)==HIGH)) { tresvias=true; }
+  else if ((segundos-segundosValvula)>=600) { tresvias=false; }
 
   if (tresvias==true) {
       if (digitalRead(valvbioPIN)==LOW) { Mdatos[ctrValvulaFuego]++; }

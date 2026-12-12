@@ -1,9 +1,23 @@
 # Solar_biomasa_Arduino_TFTLCD
 Con este código Arduino centraliza el control híbrido biomasa/solar con depósito de acumulación
 
-## Versión 2.2 (diciembre de 2026)
+## Versión 2.4 (12 de diciembre de 2026)
 
-**Aviso:** esta versión todavía no se ha compilado ni probado en la instalación real.
+**Aviso:** esta versión compila y está cargada en la placa, pero todavía no se ha probado con fuego ni con sol.
+
+Para que el motor no esté arrancando y parando cada pocos minutos:
+
+- Temperatura mínima de biomasa para arrancar (30 ºC): ya no arranca sin fuego.
+- Con fuego, el motor funciona al menos 30 minutos seguidos (antes 3). Con sol sigue en 3 minutos.
+- Paradas más tardías: biomasa con 40/temperatura (antes 80/temperatura) y solar con 3 ºC sobre el retorno (antes 5).
+- La válvula de fuego sigue abierta mientras el motor está en marcha por biomasa.
+
+## Versión 2.3 (12 de diciembre de 2026)
+
+- Contadores iniciales para una placa nueva: si al arrancar los seis contadores están a 0, se cargan los de la tabla `contadoresIniciales`.
+- En la primera carga sobre la 1.9 se toma, de cada contador, el mayor entre lo guardado en la EEPROM y lo apuntado de la pantalla (tabla `valoresPantalla19`).
+
+## Versión 2.2 (diciembre de 2026)
 
 - Antibloqueo: una vez a la semana se activan 10 segundos la válvula de fuego (tres vías) y la de enfriado (desvío a calefacción), cada una solo si en ese momento está desactivada.
 - Cálculo de kWh corregido (0,29 kWh por grado con depósito de 250 litros; la 1.9 sumaba 23 veces de más). Al arrancar por primera vez sobre la 1.9, el valor guardado se corrige una sola vez.
